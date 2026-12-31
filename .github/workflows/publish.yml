@@ -1,0 +1,68 @@
+name: Publish
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | node src/index.js | grep abacus_add
+      - run: python3 -m py_compile turtle_panda_abacus_mcp.py && echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | python3 turtle_panda_abacus_mcp.py | grep abacus_add
+  npm:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions: {contents: read, id-token: write}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24', registry-url: 'https://registry.npmjs.org'}
+      - name: Publish to npm (skip if version exists; token or trusted publisher)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if npm view turtle-panda-abacus-mcp@1.0.0 version >/dev/null 2>&1; then echo 'already published'; elif [ -n "$NODE_AUTH_TOKEN" ]; then npm publish --provenance --access public; else npm publish --access public || echo '::warning::npm not published - add NPM_TOKEN secret or configure trusted publisher'; fi
+  pypi:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions: {contents: read, id-token: write}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install build && python -m build
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with: {skip-existing: true}
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions: {contents: read, packages: write}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with: {registry: ghcr.io, username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}'}
+      - uses: docker/build-push-action@v6
+        with: {context: ., push: true, tags: 'ghcr.io/danielenglish19960118/turtle-panda-abacus-mcp:1.0.0,ghcr.io/danielenglish19960118/turtle-panda-abacus-mcp:latest'}
+      - name: Publish to Docker Hub if token secret is set
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          if [ -n "$DOCKERHUB_TOKEN" ]; then echo "$DOCKERHUB_TOKEN" | docker login -u "${DOCKERHUB_USERNAME:-danielenglish1996}" --password-stdin && docker build -t danielenglish1996/turtle-panda-abacus-mcp:1.0.0 -t danielenglish1996/turtle-panda-abacus-mcp:latest . && docker push danielenglish1996/turtle-panda-abacus-mcp:1.0.0 && docker push danielenglish1996/turtle-panda-abacus-mcp:latest; else echo '::warning::Docker Hub not published - add DOCKERHUB_TOKEN secret'; fi
+  registry:
+    needs: [npm, pypi, docker]
+    runs-on: ubuntu-latest
+    permissions: {contents: read, id-token: write}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish to Official MCP Registry
+        run: |
+          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
